@@ -599,6 +599,68 @@ wire emitting_name=state==SET_BYTE || state==SET_WRITE;
 wire [5:0] name_index=emitting_name ? emit_pos : name_pos;
 wire [5:0] input_index=state==PREP_NAME ? name_pos : name_len-1'b1-name_index;
 wire [7:0] name_byte=filename[{input_index,3'b000}+:8];
+// Parse the suffix DD_MM_YY, HH-MM-SS.wav during the existing hash pass.
+// input_index counts bytes from the right, independent of prefix length.
+// The MCU supplies UTC. YY denotes 2000..2099 (no century exception).
+// Keep the start time through finalization. A missing or invalid stamp
+// leaves the file recordable with the original 1980-01-01 fallback.
+reg [6:0] stamp_year;
+reg [3:0] stamp_month;
+reg [4:0] stamp_day, stamp_hour;
+reg [5:0] stamp_min, stamp_sec;
+reg [6:0] stamp_tens;
+reg stamp_ok;
+wire stamp_digit = name_byte >= "0" && name_byte <= "9";
+wire [6:0] stamp_pair = stamp_tens + {3'b0,name_byte[3:0]};
+wire [4:0] stamp_days = stamp_month==2 ?
+    (stamp_year[1:0]==0 ? 5'd29 : 5'd28) :
+    (stamp_month==4 || stamp_month==6 || stamp_month==9 || stamp_month==11)
+    ? 5'd30 : 5'd31;
+wire [31:0] start_stamp = stamp_ok ?
+    {stamp_year,stamp_month,stamp_day,stamp_hour,stamp_min,stamp_sec[5:1]} :
+    32'h00210000;
+
+always @(posedge clk) begin
+    if(state==PREP_NAME) stamp_ok <= (name_pos>=21);
+    else if(state==HASH_NAME) begin
+        case(input_index)
+            21,18,15,11,8,5: begin
+                stamp_tens <= {name_byte[3:0],3'b000} + {2'b0,name_byte[3:0],1'b0};
+                if(!stamp_digit) stamp_ok<=0;
+            end
+            20: begin
+                stamp_day<=stamp_pair[4:0];
+                if(!stamp_digit || stamp_pair==0 || stamp_pair>31) stamp_ok<=0;
+            end
+            17: begin
+                stamp_month<=stamp_pair[3:0];
+                if(!stamp_digit || stamp_pair==0 || stamp_pair>12) stamp_ok<=0;
+            end
+            14: begin
+                stamp_year<=stamp_pair+7'd20;
+                if(!stamp_digit) stamp_ok<=0;
+            end
+            10: begin
+                stamp_hour<=stamp_pair[4:0];
+                if(!stamp_digit || stamp_pair>23) stamp_ok<=0;
+            end
+            7,4: begin
+                if(input_index==7) stamp_min<=stamp_pair[5:0];
+                else stamp_sec<=stamp_pair[5:0];
+                if(!stamp_digit || stamp_pair>59) stamp_ok<=0;
+            end
+            19,16: if(name_byte!="_" && name_byte!="-") stamp_ok<=0;
+            13: if(name_byte!=",") stamp_ok<=0;
+            12: if(name_byte!=" " || stamp_day>stamp_days) stamp_ok<=0;
+            9,6: if(name_byte!="-") stamp_ok<=0;
+            3: if(name_byte!=".") stamp_ok<=0;
+            2: if(upper_ascii(name_byte)!="W") stamp_ok<=0;
+            1: if(upper_ascii(name_byte)!="A") stamp_ok<=0;
+            0: if(upper_ascii(name_byte)!="V") stamp_ok<=0;
+            default: ;
+        endcase
+    end
+end
 always @* begin
     out_byte=0;
     case(entry_no)
@@ -608,8 +670,14 @@ always @* begin
             2: out_byte=set_sum[7:0];
             3: out_byte=set_sum[15:8];
             4: out_byte=8'h20;
-            // No RTC port. Use 1980-01-01 00:00:00 for all timestamps.
-            10,14,18: out_byte=8'h21;
+            // Creation, modification and access all refer to recording start.
+            8,12,16: out_byte=start_stamp[7:0];
+            9,13,17: out_byte=start_stamp[15:8];
+            10,14,18: out_byte=start_stamp[23:16];
+            11,15,19: out_byte=start_stamp[31:24];
+            // Only creation and modification have 10 ms increments.
+            20,21: out_byte=(stamp_ok && stamp_sec[0]) ? 8'd100 : 8'd0;
+            22,23,24: out_byte=stamp_ok ? 8'h80 : 8'h00; // UTC+00:00
             default: out_byte=0;
         endcase
         1: case(field_no)
