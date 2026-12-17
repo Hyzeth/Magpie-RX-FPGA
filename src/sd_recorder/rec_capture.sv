@@ -1,29 +1,38 @@
 // The source holds a complete word until the next sample edge. Allow at
 // least five clk cycles between sample edges, including clock/route margin.
-module rec_capture #(parameter integer ADDR_BITS=14, MIN_SAMPLES=88200)(
+module rec_capture #(parameter integer ADDR_BITS=14, MIN_SAMPLES=88200, parameter bit SAMPLE_AS_CE=0)(
     input wire clk, samp_clk, input wire [15:0] samp_in,
     input wire enable, stop_req, ready,
     output reg [15:0] data, output wire empty, output reg valid=0,
     output reg armed=0, output reg halted=0, output reg overflow=0, output reg dropping=0
 );
-    reg [15:0] source_word;
-    reg source_toggle=0;
-    always @(posedge samp_clk) begin
-        source_word<=samp_in;
-        source_toggle<=!source_toggle;
-    end
-
-    // Only the event goes through the synchronizer. The registered data bus
-    // settles while the event propagates, then is sampled as a single word.
-    reg toggle_meta=0, toggle_sync=0, toggle_seen=0;
-    wire sample_edge=(toggle_sync!=toggle_seen);
+    wire [15:0] source_word;
+    wire sample_edge;
+    generate
+        if (SAMPLE_AS_CE) begin : synchronous_input
+            assign source_word = samp_in;
+            assign sample_edge = samp_clk;
+        end else begin : external_input
+            reg [15:0] held_word;
+            reg source_toggle=0;
+            reg toggle_meta=0, toggle_sync=0, toggle_seen=0;
+            always @(posedge samp_clk) begin
+                held_word<=samp_in;
+                source_toggle<=!source_toggle;
+            end
+            always @(posedge clk) begin
+                toggle_meta<=source_toggle;
+                toggle_sync<=toggle_meta;
+                toggle_seen<=toggle_sync;
+            end
+            assign source_word = held_word;
+            assign sample_edge = toggle_sync!=toggle_seen;
+        end
+    endgenerate
     reg [15:0] sample_word;
     reg sample_valid=0;
     reg [2:0] enable_pipe=0;
     always @(posedge clk) begin
-        toggle_meta<=source_toggle;
-        toggle_sync<=toggle_meta;
-        toggle_seen<=toggle_sync;
         enable_pipe<={enable_pipe[1:0],enable};
         sample_valid<=enable && enable_pipe[2] && sample_edge;
         if(sample_edge) sample_word<=source_word;

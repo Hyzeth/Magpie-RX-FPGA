@@ -86,7 +86,6 @@ spi_interface inst_spi
 
 // ############################# ADC OVR DETECTOR ##############################
 
-wire [7:0]s_meter_value;
 
 ovr_detector inst_ovr_detector
 (
@@ -237,7 +236,7 @@ agc_feedforward inst_agc
     .audio_in(mod_switch_out),
     .audio_out(agc_out),
     .clk_44k(clk_44k),
-    .clk_H(clk_50M) //,
+    .clk_H(clk_70M) //,
     //.mode((modulation == MOD_AM) ? 1 : 0),
     //.am_squelch(status_sync_lock)           // Good signal: 1
 );
@@ -348,29 +347,22 @@ inst_spdif
 
 // ############################# RECORDER ###############################
 
-/*
-reg rec_samp_clk;
-reg [1:0]rec_samp_clk_div;
-reg [15:0]rec_samp_reg;
-
-always @ (posedge clk_44k) rec_samp_clk_div <= rec_samp_clk_div + 1;
-
-always @ (posedge clk_50M)
-begin
-    rec_samp_clk <= rec_samp_clk_div[1];
-    rec_samp_reg <= soft_clip_out;
+// Select the same falling edges as bit 1 of the old /4 counter.
+// The registered strobe is data, never a clock.
+reg [1:0] rec_44_pipe = 0;
+reg [1:0] rec_samp_clk_div = 0;
+reg rec_samp_ce = 0;
+always @(posedge clk_70M) begin
+    rec_44_pipe <= {rec_44_pipe[0], clk_44k};
+    rec_samp_ce <= (rec_44_pipe == 2'b10 && rec_samp_clk_div == 2'd1);
+    if (rec_44_pipe == 2'b10)
+        rec_samp_clk_div <= rec_samp_clk_div + 1'b1;
 end
-*/
-
-reg [1:0]rec_samp_clk_div;
-wire rec_samp_clk = rec_samp_clk_div[1];
-
-always @ (negedge clk_44k) rec_samp_clk_div <= rec_samp_clk_div + 1;
-
 
 sd_wav_recorder
 #(
-    .CLK_HZ(50000000),
+    .CLK_HZ(70560000),
+    .SAMPLE_AS_CE(1),
     .FIFO_ADDR_BITS(14),
     .MIN_SAMPLES(-1),
     .SAMPLE_RATE_HZ(11025),
@@ -379,8 +371,8 @@ sd_wav_recorder
 inst_recorder
 (
     .samp_in(mov_avg_out),
-    .samp_clk(rec_samp_clk),
-    .clk_H(clk_50M),
+    .samp_clk(rec_samp_ce),
+    .clk_H(clk_70M),
     .file_name(file_name),
     .start(rec_start),
     .stop(rec_stop),

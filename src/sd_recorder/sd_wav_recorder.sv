@@ -1,13 +1,14 @@
 // Add this module to the receiver top. start, stop, file_name are synchronous
 // to clk_H. Hold file_name stable from start through completion (busy=active=0).
-// A sample is available on each rising edge of samp_clk.
+// Default: capture on rising samp_clk. SAMPLE_AS_CE: pulse samp_clk for one clk_H cycle.
 // sd_cs is active low. All pins must be constrained by the board top.
 module sd_wav_recorder #(
     parameter integer CLK_HZ=27000000,
     parameter integer FIFO_ADDR_BITS=14,
     parameter integer MIN_SAMPLES=-1,
     parameter integer SAMPLE_RATE_HZ=11025,
-    parameter bit USE_CMD25=1
+    parameter bit USE_CMD25=1,
+    parameter bit SAMPLE_AS_CE=0
 )(
     input wire [15:0] samp_in, input wire samp_clk, clk_H,
     input wire [271:0] file_name, input wire start, stop,
@@ -22,7 +23,7 @@ module sd_wav_recorder #(
     wire empty,armed,halted,overflow,sample_ready,sample_valid,dropping;
     wire [15:0] sample_data;
     reg draining=0;
-    rec_capture #(.ADDR_BITS(FIFO_ADDR_BITS),.MIN_SAMPLES(MIN_SAMPLES<0 ? 2*SAMPLE_RATE_HZ : MIN_SAMPLES)) capture_fifo(
+    rec_capture #(.SAMPLE_AS_CE(SAMPLE_AS_CE),.ADDR_BITS(FIFO_ADDR_BITS),.MIN_SAMPLES(MIN_SAMPLES<0 ? 2*SAMPLE_RATE_HZ : MIN_SAMPLES)) capture_fifo(
         .clk(clk_H),.samp_clk(samp_clk),.samp_in(samp_in),.enable(capture),
         .stop_req(stop_pending),.ready(sample_ready || draining),.valid(sample_valid),.data(sample_data),.empty(empty),
         .armed(armed),.halted(halted),.overflow(overflow),.dropping(dropping));

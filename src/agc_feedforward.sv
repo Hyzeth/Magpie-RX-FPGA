@@ -41,44 +41,47 @@ module agc_feedforward #(
     // Signed DC estimate BEFORE gain multiplication.
     reg signed [23+DC_TAU_BITS:0] dc_itgr = '0;
     wire signed [23:0] dc_level = dc_itgr >>> DC_TAU_BITS;
-    wire signed [23+DC_TAU_BITS:0] audio_dc_ext =
-        {{DC_TAU_BITS{audio_in[23]}}, audio_in};
-    wire signed [23+DC_TAU_BITS:0] dc_level_ext =
-        {{DC_TAU_BITS{dc_level[23]}}, dc_level};
-
-    // A 25-bit subtraction preserves full-scale polarity reversals.
-    wire signed [24:0] dc_wide = {dc_level[23], dc_level};
-    wire signed [24:0] ac_level =
-        $signed({audio_in[23], audio_in}) - dc_wide;
-    wire [24:0] ac_abs = ac_level[24]
-        ? $unsigned(-ac_level) : $unsigned(ac_level);
-    wire [24:0] dc_abs = dc_wide[24]
-        ? $unsigned(-dc_wide) : $unsigned(dc_wide);
-    wire [24:0] dc_scaled = (dc_abs >> DC_ATTEN_BITS) - (dc_abs >> (DC_ATTEN_BITS+2));
-    wire [24:0] combined_level =
-        (ac_abs > dc_scaled) ? ac_abs : dc_scaled;
-
-    // |audio_in - dc_level| <= 2^24 - 1, so all 24 unsigned bits fit.
-    wire [23:0] level_sample = combined_level[23:0];
-    reg [23+LEVEL_TAU_BITS:0] level_itgr = '0;
-    assign input_level = level_itgr >> LEVEL_TAU_BITS;
-
-    // Extend BEFORE subtraction and shifting. Keep the sum signed too.
+    // Detector runs ahead of the next sample. Division still sees the
+    // previous estimate at samp_ce. No extra sample of audio latency.
     localparam integer LEVEL_CALC_BITS = 26 + LEVEL_TAU_BITS;
-    wire signed [LEVEL_CALC_BITS-1:0] level_error =
-        $signed({{(LEVEL_CALC_BITS-24){1'b0}}, level_sample}) -
-        $signed({{(LEVEL_CALC_BITS-24){1'b0}}, input_level});
-    wire signed [LEVEL_CALC_BITS-1:0] level_step = (level_error > 0)
-        ? (level_error <<< ATTACK_BITS) : level_error;
-    wire signed [LEVEL_CALC_BITS-1:0] level_next =
-        $signed({2'b00, level_itgr}) + level_step;
     localparam logic signed [LEVEL_CALC_BITS-1:0] LEVEL_MAX_ITGR =
         {2'b00, 24'hFFFFFF, {LEVEL_TAU_BITS{1'b0}}};
+    reg [23+LEVEL_TAU_BITS:0] level_itgr = '0;
+    assign input_level = level_itgr[23+LEVEL_TAU_BITS:LEVEL_TAU_BITS];
+    wire signed [24:0] dc_wide = {dc_level[23], dc_level};
+    reg signed [23:0] detector_input;
+    reg detector_start = 0;
+    reg [5:0] det_ce = 0;
+    reg signed [24:0] ac_level;
+    wire signed [23+DC_TAU_BITS:0] dc_delta =
+        {{(DC_TAU_BITS-1){ac_level[24]}}, ac_level};
+    reg [24:0] ac_abs, dc_abs, dc_scaled;
+    reg [23:0] level_sample;
+    reg signed [LEVEL_CALC_BITS-1:0] level_error, level_step, level_next;
 
     always @(posedge clk_H) begin
-        if (samp_ce) begin
-            dc_itgr <= dc_itgr + audio_dc_ext - dc_level_ext;
-
+        detector_start <= samp_ce;
+        if (samp_ce) detector_input <= audio_in;
+        det_ce <= {det_ce[4:0], detector_start};
+        if (detector_start) begin
+            ac_level <= $signed({detector_input[23],detector_input}) - dc_wide;
+            dc_abs <= dc_wide[24] ? $unsigned(-dc_wide) : $unsigned(dc_wide);
+        end
+        if (det_ce[0]) begin
+            dc_itgr <= dc_itgr + dc_delta;
+            ac_abs <= ac_level[24] ? $unsigned(-ac_level) : $unsigned(ac_level);
+            dc_scaled <= (dc_abs >> DC_ATTEN_BITS) - (dc_abs >> (DC_ATTEN_BITS+2));
+        end
+        if (det_ce[1])
+            level_sample <= ac_abs > dc_scaled ? ac_abs[23:0] : dc_scaled[23:0];
+        if (det_ce[2])
+            level_error <= $signed({{(LEVEL_CALC_BITS-24){1'b0}}, level_sample}) -
+                           $signed({{(LEVEL_CALC_BITS-24){1'b0}}, input_level});
+        if (det_ce[3])
+            level_step <= level_error > 0 ? (level_error <<< ATTACK_BITS) : level_error;
+        if (det_ce[4])
+            level_next <= $signed({2'b00, level_itgr}) + level_step;
+        if (det_ce[5]) begin
             if (level_next < 0)
                 level_itgr <= '0;
             else if (level_next > LEVEL_MAX_ITGR)

@@ -30,7 +30,9 @@ typedef enum logic [6:0] {
     ROOT_EXTEND, ROOT_EXTENDED, HEADER, PAD_SECTOR, HEADER_FLUSH,
     HEADER_WRITTEN, AUDIO, AUDIO_NEXT, AUDIO_FLUSH, AUDIO_SAVED,
     CLOSE_HEADER, CLOSE_PATCH, CLOSE_DIR, SET_BEGIN, SET_BYTE,
-    SET_READ, SET_WRITE, SET_FLUSH, FAT_FLUSH, SET_END, CLEAN, CLEAN_DONE
+    SET_READ, SET_WRITE, SET_FLUSH, FAT_FLUSH, SET_END, CLEAN, CLEAN_DONE,
+    NAME_READ, NAME_FOLD, PREP_USE, HASH_USE, CHAR_READ, CHAR_TEST,
+    SET_ENCODE, SET_SUM, SET_STORE
 } state_t;
 state_t state=IDLE, resume_state, fat_return, flag_return;
 reg [1:0] action;
@@ -109,7 +111,7 @@ endtask
 // A word in the synchronous control ROM contains a six-bit opcode and a
 // nine-bit operand. Short sequences share one accumulator and one adder.
 // FETCH reads the ROM, OPERAND reads scratch RAM, EXEC commits one operation.
-localparam FETCH=0, OPERAND=1, EXEC=2, READ_WAIT=3, READ_BYTE=4, WAIT_SD=5;
+localparam FETCH=0, OPERAND=1, EXEC=2, READ_WAIT=3, READ_BYTE=4, WAIT_SD=5, ALU_PREP=6, ALU_ADD=7;
 reg [2:0] phase;
 reg [8:0] pc, return_pc, ptr, main_addr=0;
 reg [31:0] acc;
@@ -568,7 +570,9 @@ end
 wire immediate_op=opcode==I_ADDI || opcode==I_SUBI || opcode==I_CMPI;
 wire [31:0] alu_b=immediate_op ? {23'd0,arg} : opcode==I_CMPK ? immediate_constant : operand;
 wire subtract=opcode==I_SUB || opcode==I_SUBI || opcode==I_CMP || opcode==I_CMPI || opcode==I_CMPK;
-wire [32:0] alu_result={1'b0,acc}+{1'b0,(alu_b^{32{subtract}})}+subtract;
+reg [31:0] alu_rhs;
+reg [32:0] alu_result;
+reg alu_carry;
 
 task automatic micro(input [8:0] routine,input state_t ret);
     begin pc<=routine; phase<=FETCH; resume_state<=ret; state<=MICRO; end
@@ -594,12 +598,15 @@ wire [31:0] file_first_cluster=first_cluster;
 wire [31:0] file_size=payload+32'd44;
 wire [5:0] emit_pos=(entry_no==2 ? 6'd0 : entry_no==3 ? 6'd15 : 6'd30)
                     + {2'b00,field_no[4:1]}-6'd1;
-// All uses of the 272-bit input share one byte selector.
-wire emitting_name=state==SET_BYTE || state==SET_WRITE;
-wire [5:0] name_index=emitting_name ? emit_pos : name_pos;
-wire [5:0] input_index=state==PREP_NAME ? name_pos : name_len-1'b1-name_index;
-wire [7:0] name_byte=filename[{input_index,3'b000}+:8];
-// Parse the suffix DD_MM_YY, HH-MM-SS.wav during the existing hash pass.
+// Separate byte address, 34:1 mux, ASCII fold and consumer.
+reg [5:0] input_index;
+reg [7:0] name_byte, name_upper, encoded_byte;
+reg char_match, emit_write;
+state_t name_return;
+task automatic fetch_name(input [5:0] pos, input state_t dest);
+    begin input_index<=pos; name_return<=dest; state<=NAME_READ; end
+endtask
+
 // input_index counts bytes from the right, independent of prefix length.
 // The MCU supplies UTC. YY denotes 2000..2099 (no century exception).
 // Keep the start time through finalization. A missing or invalid stamp
@@ -621,8 +628,8 @@ wire [31:0] start_stamp = stamp_ok ?
     32'h00210000;
 
 always @(posedge clk) begin
-    if(state==PREP_NAME) stamp_ok <= (name_pos>=21);
-    else if(state==HASH_NAME) begin
+    if(state==PREP_USE) stamp_ok <= (name_pos>=21);
+    else if(state==HASH_USE) begin
         case(input_index)
             21,18,15,11,8,5: begin
                 stamp_tens <= {name_byte[3:0],3'b000} + {2'b0,name_byte[3:0],1'b0};
@@ -654,9 +661,9 @@ always @(posedge clk) begin
             12: if(name_byte!=" " || stamp_day>stamp_days) stamp_ok<=0;
             9,6: if(name_byte!="-") stamp_ok<=0;
             3: if(name_byte!=".") stamp_ok<=0;
-            2: if(upper_ascii(name_byte)!="W") stamp_ok<=0;
-            1: if(upper_ascii(name_byte)!="A") stamp_ok<=0;
-            0: if(upper_ascii(name_byte)!="V") stamp_ok<=0;
+            2: if(name_upper!="W") stamp_ok<=0;
+            1: if(name_upper!="A") stamp_ok<=0;
+            0: if(name_upper!="V") stamp_ok<=0;
             default: ;
         endcase
     end
@@ -706,7 +713,20 @@ always @(posedge clk) begin
     end
     MICRO: case(phase)
         FETCH: phase<=OPERAND;
-        OPERAND: phase<=EXEC;
+        // Keep pc unchanged until EXEC so instruction and arg stay valid.
+        OPERAND: case(opcode)
+            I_ADD,I_ADDI,I_SUB,I_SUBI,I_CMP,I_CMPI,I_CMPK: phase<=ALU_PREP;
+            default: phase<=EXEC;
+        endcase
+        ALU_PREP: begin
+            alu_rhs<=alu_b^{32{subtract}};
+            alu_carry<=subtract;
+            phase<=ALU_ADD;
+        end
+        ALU_ADD: begin
+            alu_result<={1'b0,acc}+{1'b0,alu_rhs}+{32'd0,alu_carry};
+            phase<=EXEC;
+        end
         EXEC: begin
             pc<=pc+1'b1;
             phase<=FETCH;
@@ -728,7 +748,7 @@ always @(posedge clk) begin
                 endcase
                 I_ADD,I_ADDI,I_SUB,I_SUBI,I_CMP,I_CMPI,I_CMPK: begin
                     equal_flag<=alu_result[31:0]==0;
-                    borrow_flag<=alu_result[32]^subtract;
+                    borrow_flag<=alu_result[32]^alu_carry;
                     if(opcode==I_ADD || opcode==I_ADDI || opcode==I_SUB || opcode==I_SUBI)
                         acc<=alu_result[31:0];
                 end
@@ -797,14 +817,18 @@ always @(posedge clk) begin
     CHECK_WORD: if(rd!=boot_sum[{offset[1:0],3'b000}+:8]) finish(8'h10);
         else if(offset==511) begin name_pos<=33; state<=PREP_NAME; end
         else begin offset<=offset+1'b1; main_addr<=offset+1'b1; state<=CHECK_WAIT; end
-    PREP_NAME: if(action==0) begin needed<=3; name_len<=0; state<=ROOT_BEGIN; end
+    NAME_READ: begin name_byte<=filename[{input_index,3'b000}+:8]; state<=NAME_FOLD; end
+    NAME_FOLD: begin name_upper<=upper_ascii(name_byte); state<=name_return; end
+    PREP_NAME: fetch_name(name_pos,PREP_USE);
+    PREP_USE: if(action==0) begin needed<=3; name_len<=0; state<=ROOT_BEGIN; end
         else if(name_byte!=0 || name_pos==0) begin
             name_len<=name_pos+1'b1; needed<=name_pos<15 ? 3 : name_pos<30 ? 4 : 5;
             name_pos<=0; name_hash<=0; state<=HASH_NAME; end
-        else name_pos<=name_pos-1'b1;
-    HASH_NAME: begin
-        name_hash<=sum_byte(sum_byte(name_hash,upper_ascii(name_byte)),0);
-        if(name_pos+1==name_len) state<=ROOT_BEGIN; else name_pos<=name_pos+1'b1;
+        else begin name_pos<=name_pos-1'b1; state<=PREP_NAME; end
+    HASH_NAME: fetch_name(name_len-1'b1-name_pos,HASH_USE);
+    HASH_USE: begin
+        name_hash<=sum_byte(sum_byte(name_hash,name_upper),0);
+        if(name_pos+1==name_len) state<=ROOT_BEGIN; else begin name_pos<=name_pos+1'b1; state<=HASH_NAME; end
     end
     ROOT_BEGIN: begin dir<=root; dir_budget<=clusters; sector_no<=0;
         slot<=0; free_count<=0; state<=DIR_READ; end
@@ -836,9 +860,13 @@ always @(posedge clk) begin
             endcase
         end
     end
-    DIR_COMPARE: micro(U_CHARACTER,CHAR_WORD);
-    CHAR_WORD: if(acc[15:8]!=0 ||
-            upper_ascii(acc[7:0])!=upper_ascii(name_byte)) begin
+    DIR_COMPARE: fetch_name(name_len-1'b1-name_pos,CHAR_READ);
+    CHAR_READ: micro(U_CHARACTER,CHAR_WORD);
+    CHAR_WORD: begin
+        char_match<=acc[15:8]==0 && upper_ascii(acc[7:0])==name_upper;
+        state<=CHAR_TEST;
+    end
+    CHAR_TEST: if(!char_match) begin
         candidate<=0; state<=DIR_NEXT; end
         else if(name_pos+1==name_len) finish(8'h13);
         else begin name_pos<=name_pos+1'b1; char_no<=char_no+1'b1;
@@ -1015,16 +1043,26 @@ always @(posedge clk) begin
     TRIM_FLUSH: io(2,U_MAP_IO,0,SET_BEGIN);
     // Compute SetChecksum serially, then publish secondaries before the primary.
     SET_BEGIN: begin entry_no<=0; field_no<=0; set_sum<=0; state<=SET_BYTE; end
-    SET_BYTE: begin
-        if(entry_no!=0 || (field_no!=2 && field_no!=3)) set_sum<=sum_byte(set_sum,out_byte);
+    SET_BYTE, SET_WRITE: begin
+        emit_write<=state==SET_WRITE;
+        fetch_name((entry_no>=2 && emit_pos<name_len) ?
+                   name_len-1'b1-emit_pos : 6'd0, SET_ENCODE);
+    end
+    SET_ENCODE: begin
+        encoded_byte<=out_byte;
+        state<=emit_write ? SET_STORE : SET_SUM;
+    end
+    SET_SUM: begin
+        state<=SET_BYTE;
+        if(entry_no!=0 || (field_no!=2 && field_no!=3)) set_sum<=sum_byte(set_sum,encoded_byte);
         field_no<=field_no+1'b1;
         if(field_no==31) begin entry_no<=entry_no+1'b1;
             if(entry_no+1==needed) begin entry_no<=needed-1'b1; state<=SET_READ; end
         end
     end
     SET_READ: io(1,U_ENTRY_IO,0,SET_WRITE);
-    SET_WRITE: begin main_addr<={entry_slot[entry_no],field_no}; wd<=out_byte; we<=1;
-        field_no<=field_no+1'b1; if(field_no==31) state<=SET_FLUSH; end
+    SET_STORE: begin main_addr<={entry_slot[entry_no],field_no}; wd<=encoded_byte; we<=1;
+        field_no<=field_no+1'b1; if(field_no==31) state<=SET_FLUSH; else state<=SET_WRITE; end
     SET_FLUSH: io(2,U_ENTRY_IO,0,SET_END);
     SET_END: if(entry_no!=0) begin entry_no<=entry_no-1'b1; state<=SET_READ; end
         else if(closing) state<=CLEAN;
