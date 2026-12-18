@@ -17,23 +17,6 @@ reg signed [23:0]fifo_out;
 wire signed [23:0]hilbert_out;
 reg signed [24:0]sum;
 
-logic [23:0]fifo_in;
-logic [23:0]hilbert_in;
-
-always_comb
-begin
-    if(ssb_flip)
-    begin
-        fifo_in = in_Q;
-        hilbert_in = in_I;
-    end
-    else
-    begin
-        fifo_in = in_I;
-        hilbert_in = in_Q;
-    end    
-end
-
 fir
 #(
 	.ORDER(1022),
@@ -48,7 +31,7 @@ inst_hilbert
 (
 	.clk_H(clk_70M),
 	.samp_clk(clk_44k),
-	.in_1(hilbert_in),
+	.in_1(in_Q),
 	.in_2(0),
     .out_1(hilbert_out),
 	.out_2()
@@ -58,10 +41,11 @@ always @ (posedge clk_44k)
 begin
 
     for(int i=1; i<COMP_DELAY; i++) fifo[i] <= fifo[i-1];
-    fifo[0] <= fifo_in;
+    fifo[0] <= in_I;
     fifo_out <= fifo[COMP_DELAY-1];
 
-    sum <= hilbert_out + fifo_out;
+    if(ssb_flip) sum <= fifo_out - hilbert_out;
+    else sum <= fifo_out + hilbert_out;
     ssb_out <= sum[24:1];
 
 end

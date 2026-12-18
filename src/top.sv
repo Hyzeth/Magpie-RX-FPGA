@@ -160,22 +160,6 @@ inst_fir_bw
 
 
 
-// ######################### SSB DEMOD #############################
-
-wire [23:0]ssb_demod_out;
-
-ssb_demod inst_ssb_demod
-(
-    .in_I(bw_I_out),
-    .in_Q(bw_Q_out),
-    .ssb_out(ssb_demod_out),
-    .clk_44k(clk_44k),
-    .clk_70M(clk_70M),
-
-    .ssb_flip((modulation == MOD_LSB) ? 1'b1 : 1'b0)
-);
-
-
 // ####################### SYNC LO ######################
 
 
@@ -194,18 +178,80 @@ lo_sync inst_lo_sync
     .iq_rot_dir(status_iq_rot_dir)
 );
 
+// ########################## SYNC CARRIER DELAY ##########################
+
+localparam SYNC_CAR_DELAY = 256;
+
+reg signed [23:0]sync_cos_fifo[0:SYNC_CAR_DELAY-1];
+reg signed [23:0]sync_sin_fifo[0:SYNC_CAR_DELAY-1];
+reg signed [23:0]sync_car_cos_dly;
+reg signed [23:0]sync_car_sin_dly;
+
+always @ (posedge clk_44k)
+begin
+
+    sync_car_cos_dly <= sync_cos_fifo[SYNC_CAR_DELAY-1];
+    sync_car_sin_dly <= sync_sin_fifo[SYNC_CAR_DELAY-1];
+    for(int i=1; i<SYNC_CAR_DELAY; i++)
+    begin
+        sync_cos_fifo[i] <= sync_cos_fifo[i-1];
+        sync_sin_fifo[i] <= sync_sin_fifo[i-1];
+    end
+    sync_cos_fifo[0] <= sync_car_cos;
+    sync_sin_fifo[0] <= sync_car_sin;
+end
+
+
 // ########################## SYNC AM DEMOD ##########################
 
-wire signed [23:0]sync_am_out;
+reg signed [23:0]sync_I_in;
+reg signed [23:0]sync_Q_in;
+reg signed [23:0]sync_cos_in;
+reg signed [23:0]sync_sin_in;
 
-sync_am_demod inst_sync_am_demod
+// Capture the same four operands as the old clk_44k multiplier stage.
+always @ (posedge clk_44k)
+begin
+    sync_I_in <= bw_I_out;
+    sync_Q_in <= bw_Q_out;
+    sync_cos_in <= sync_car_cos_dly;
+    sync_sin_in <= sync_car_sin_dly;
+end
+
+wire signed [23:0]sync_I_out;
+wire signed [23:0]sync_Q_out;
+
+get_rotated get_rotated_idiot
 (
-    .bb_I_in(bw_I_out),
-    .bb_Q_in(bw_Q_out),
-    .sync_car_cos_in(sync_car_cos),
-    .sync_car_sin_in(sync_car_sin),
+    .I_in(sync_I_in),
+    .Q_in(sync_Q_in),
+    .cos_in(sync_cos_in),
+    .sin_in(sync_sin_in),
+    .I_rtd_out(sync_I_out),
+    .Q_rtd_out(sync_Q_out),
+    .samp_clk(clk_44k),
+    .clk_H(clk_70M)
+);
+
+
+// ######################### SSB DEMOD #############################
+
+wire sync_ssb = (modulation == MOD_SAM_L || modulation == MOD_SAM_U);
+wire ssb_flip = (modulation == MOD_LSB || modulation == MOD_SAM_L);
+
+wire signed [23:0]ssb_I_in = sync_ssb ? sync_I_out : bw_I_out;
+wire signed [23:0]ssb_Q_in = sync_ssb ? sync_Q_out : bw_Q_out;
+wire signed [23:0]ssb_demod_out;
+
+ssb_demod inst_ssb_demod
+(
+    .in_I(ssb_I_in),
+    .in_Q(ssb_Q_in),
+    .ssb_out(ssb_demod_out),
     .clk_44k(clk_44k),
-    .sync_am_out(sync_am_out)
+    .clk_70M(clk_70M),
+
+    .ssb_flip(ssb_flip)
 );
 
 
@@ -215,7 +261,16 @@ reg [23:0]mod_switch_out;
 
 always @ (posedge clk_44k)
 begin
-    if(modulation inside {MOD_SAM, MOD_SAM_L, MOD_SAM_U}) mod_switch_out <= sync_am_out;
+    if(modulation == MOD_SAM) mod_switch_out <= sync_I_out;
+    else
+    if(sync_ssb)
+    begin
+        // Undo the SSB /2 for SAM-L/U, keeping the carrier level of SAM.
+        if(ssb_demod_out > 24'sd4194303) mod_switch_out <= 24'sh7fffff;
+        else
+        if(ssb_demod_out < -24'sd4194304) mod_switch_out <= 24'sh800000;
+        else mod_switch_out <= {ssb_demod_out[22:0], 1'b0};
+    end
     else mod_switch_out <= ssb_demod_out;
 end
 
