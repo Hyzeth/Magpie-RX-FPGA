@@ -26,7 +26,7 @@ module top
 );
 
 
-typedef enum integer {MOD_LSB = 0, MOD_USB = 1, MOD_AM = 2} modulation_enum;
+typedef enum integer {MOD_LSB = 0, MOD_USB = 1, MOD_SAM = 2, MOD_SAM_L = 3, MOD_SAM_U = 4} modulation_enum;
 
 
 // ########################## MAIN CLOCK 70.56 MHz WITH STARTUP DELAY ##############################
@@ -48,7 +48,7 @@ assign clk_70M = (startup_delay == 27000000)? adc_dry : 0;
 // ######################### SPI INTERFACE ###########################
 
 wire [31:0] f0;
-wire [1:0] modulation;
+wire [2:0] modulation;
 wire [1:0] bandwidth;
 wire [5:0] volume_5bit;
 wire [7:0] s_meter_value;
@@ -172,7 +172,7 @@ ssb_demod inst_ssb_demod
     .clk_44k(clk_44k),
     .clk_70M(clk_70M),
 
-    .ssb_flip((modulation == 2'd0) ? 1'b1 : 1'b0)
+    .ssb_flip((modulation == MOD_LSB) ? 1'b1 : 1'b0)
 );
 
 
@@ -215,7 +215,7 @@ reg [23:0]mod_switch_out;
 
 always @ (posedge clk_44k)
 begin
-    if(modulation == MOD_AM) mod_switch_out <= sync_am_out;
+    if(modulation inside {MOD_SAM, MOD_SAM_L, MOD_SAM_U}) mod_switch_out <= sync_am_out;
     else mod_switch_out <= ssb_demod_out;
 end
 
@@ -237,7 +237,7 @@ agc_feedforward inst_agc
     .audio_out(agc_out),
     .clk_44k(clk_44k),
     .clk_H(clk_70M) //,
-    //.mode((modulation == MOD_AM) ? 1 : 0),
+    //.mode((modulation == MOD_SAM) ? 1 : 0),
     //.am_squelch(status_sync_lock)           // Good signal: 1
 );
 

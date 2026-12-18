@@ -9,7 +9,7 @@ module spi_interface        // MODE 3
     input wire clk_70M,
 
     output reg [31:0] f0_word_out,
-    output wire [1:0] modulation_out,
+    output wire [2:0] modulation_out,
     output wire [1:0] bandwidth_out,
     output reg [7:0] volume_out,
     output wire rec_start,
@@ -59,10 +59,10 @@ spi_tx_t spi_tx;
 
 reg [7:0] modes = 8'd0;
 
-assign modulation_out = modes[1:0];
-assign bandwidth_out  = modes[3:2];
-assign rec_start = modes[4];
-assign rec_stop  = modes[5];
+assign modulation_out = modes[2:0];
+assign bandwidth_out  = modes[4:3];
+assign rec_start = modes[5];
+assign rec_stop  = modes[6];
 // Connect recorder feedback to status_byte_in[3] in the top-level module.
 
 

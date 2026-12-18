@@ -18,6 +18,7 @@
         <File path="src/downsampler.v" type="file.verilog" enable="1"/>
         <File path="src/fir.v" type="file.verilog" enable="1"/>
         <File path="src/fir_3roms.v" type="file.verilog" enable="1"/>
+        <File path="src/get_rotated.sv" type="file.verilog" enable="1"/>
         <File path="src/gowin_pll/mcu_ss_pll.v" type="file.verilog" enable="1"/>
         <File path="src/lo_mixer.sv" type="file.verilog" enable="1"/>
         <File path="src/lo_sync.sv" type="file.verilog" enable="1"/>
