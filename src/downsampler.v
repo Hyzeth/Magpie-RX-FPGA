@@ -143,13 +143,14 @@ always @(posedge clk_441k) begin
     if (valid[1])
         mean_acc <= mean_acc - mean_mag + magnitude;
 
-    // For center n, test flags n-1, n and n+1 before releasing the pair.
-    if (valid[2] && !(|bad_history) && !bad_now) begin
-        downsamp_I_out <= center_I;
-        downsamp_Q_out <= center_Q;
-    end else begin
+    // Clear during pipeline fill. Hold the last good I/Q pair while
+    // any of the flags for n-1, n or n+1 marks the center invalid.
+    if (!valid[2]) begin
         downsamp_I_out <= 0;
         downsamp_Q_out <= 0;
+    end else if (!(|bad_history) && !bad_now) begin
+        downsamp_I_out <= center_I;
+        downsamp_Q_out <= center_Q;
     end
 end
 
