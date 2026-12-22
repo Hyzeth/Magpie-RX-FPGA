@@ -145,10 +145,10 @@ always @(posedge clk_441k) begin
 
     // Clear during pipeline fill. Hold the last good I/Q pair while
     // any of the flags for n-1, n or n+1 marks the center invalid.
-    if (!valid[2]) begin
+    if (!valid[2] || (|bad_history) || bad_now) begin
         downsamp_I_out <= 0;
         downsamp_Q_out <= 0;
-    end else if (!(|bad_history) && !bad_now) begin
+    end else begin
         downsamp_I_out <= center_I;
         downsamp_Q_out <= center_Q;
     end
