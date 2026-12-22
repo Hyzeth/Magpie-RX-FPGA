@@ -37,6 +37,7 @@
         <File path="src/sd_recorder/sd_wav_recorder.sv" type="file.verilog" enable="1"/>
         <File path="src/soft_clip.sv" type="file.verilog" enable="1"/>
         <File path="src/spdif_tx.v" type="file.verilog" enable="1"/>
+        <File path="src/spectrum.sv" type="file.verilog" enable="1"/>
         <File path="src/spi_interface.sv" type="file.verilog" enable="1"/>
         <File path="src/ssb_demod.sv" type="file.verilog" enable="1"/>
         <File path="src/sync_am_demod.sv" type="file.verilog" enable="1"/>
@@ -50,5 +51,6 @@
         <File path="src/fir_coeffs/fir_4k8.txt" type="file.other" enable="1"/>
         <File path="src/fir_coeffs/fir_decim.txt" type="file.other" enable="1"/>
         <File path="src/fir_coeffs/fir_hilbert.txt" type="file.other" enable="1"/>
+        <File path="src/fir_coeffs/spectrum_sin.hex" type="file.other" enable="1"/>
     </FileList>
 </Project>

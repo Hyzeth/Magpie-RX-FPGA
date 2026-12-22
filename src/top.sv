@@ -62,6 +62,11 @@ wire rec_stop;
 wire rec_active;           
 wire [271:0] file_name;
 
+wire [8:0]spectrum_x;
+wire [7:0]spectrum_y;
+wire spectrum_we;
+wire spectrum_done;
+
 spi_interface inst_spi
 (
     .spi_cs(spi_cs),
@@ -77,6 +82,11 @@ spi_interface inst_spi
     .rec_start(rec_start),
     .rec_stop(rec_stop),
     .file_name(file_name),
+
+    .pixel_x(spectrum_x),
+    .pixel_y(spectrum_y),
+    .pixel_we(spectrum_we),
+    .frame_done(spectrum_done),
 
     .s_meter_value_in(s_meter_value),
     .status_byte_in({4'b0, rec_active, status_iq_rot_dir, status_sync_lock, status_ovr}),
@@ -125,8 +135,24 @@ downsampler inst_downsampler
     .het_Q_in(het_Q),
     .downsamp_I_out(downsamp_I),
     .downsamp_Q_out(downsamp_Q),
+    .clk_441k(clk_441k),
     .clk_70M(clk_70M),
     .clk_44k(clk_44k)
+);
+
+
+// ########################## SPECTRUM #############################
+
+spectrum inst_spectrum
+(
+    .clk_70M(clk_70M),
+    .clk_441k(clk_441k),
+    .in_I(downsamp_I),
+    .in_Q(downsamp_Q),
+    .pixel_x(spectrum_x),
+    .pixel_y(spectrum_y),
+    .pixel_we(spectrum_we),
+    .frame_done(spectrum_done)
 );
 
 
@@ -418,7 +444,7 @@ sd_wav_recorder
 #(
     .CLK_HZ(70560000),
     .SAMPLE_AS_CE(1),
-    .FIFO_ADDR_BITS(14),
+    .FIFO_ADDR_BITS(13),
     .MIN_SAMPLES(-1),
     .SAMPLE_RATE_HZ(11025),
     .USE_CMD25(1)
