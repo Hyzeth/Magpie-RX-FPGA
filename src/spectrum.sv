@@ -1,4 +1,4 @@
-// Magpie RX: 63 ksps, rectangular window, 2016 complex points, 50 Hz.
+// Magpie RX: 63 ksps, symmetric Blackman window, 2016 complex points, 50 Hz.
 // Positive RF offsets rotate clockwise in lo_mixer. Pixel 160 is DC.
 // All logic runs at 70.56 MHz. clk_441k is a synchronous sample strobe.
 module spectrum
@@ -48,10 +48,12 @@ reg [2:0]radix;
 reg [1:0]scale;
 always_comb
 begin
+    // Stage 1 combines four equally spaced window samples (sum ~2).
+    // Omit its shift to restore coherent gain early.
     // m, m*r, N/(m*r), radix, normalization shift
     case(stage)
         0: begin stride=1;   block_len=2;    step=1008; radix=2; scale=1; end
-        1: begin stride=2;   block_len=4;    step=504;  radix=2; scale=1; end
+        1: begin stride=2;   block_len=4;    step=504;  radix=2; scale=0; end
         2: begin stride=4;   block_len=8;    step=252;  radix=2; scale=1; end
         3: begin stride=8;   block_len=16;   step=126;  radix=2; scale=1; end
         4: begin stride=16;  block_len=32;   step=63;   radix=2; scale=1; end
@@ -62,11 +64,12 @@ begin
 end
 
 // Divide by 2^23 (twiddle) and by the per-stage power of two.
-// 11 bits total FFT normalization. Round ties to even.
+// 10 bits FFT normalization plus one bit in the window. Round ties to even.
 function automatic signed [26:0]norm(input signed [56:0]x,input [1:0]s);
     reg signed [56:0]v;
     begin
         case(s)
+            0: v=x <<< 1;
             1: v=x;
             2: v=x >>> 1;
             default: v=x >>> 2;
@@ -80,7 +83,8 @@ localparam IDLE=0, COPY_REQ=1, COPY_WR=2, READ_REQ=3, READ_A=4,
            INIT=5, SIN_REQ=6, COS_REQ=7, COEFF=8, M0=9, M1=10,
            M2=11, M3=12, M4=13, M5=14, STORE=15, NEXT=16,
            POWER_REQ=17, POWER_I=18, POWER_Q=19, POWER_WAIT=20,
-           POWER_ADD=21, PEAK=22, EMIT=23, FINISH=24, LOG_INIT=25, LOG_SCAN=26;
+           POWER_ADD=21, PEAK=22, EMIT=23, FINISH=24, LOG_INIT=25, LOG_SCAN=26,
+           WIN_I=27, WIN_Q=28, WIN_SAVE_I=29, WIN_SAVE_Q=30;
 reg [4:0]state = IDLE;
 reg [10:0]idx, base, j, angle0, delta, phase;
 reg [2:0]term, lane;
@@ -88,14 +92,23 @@ reg signed [56:0]acc_I, acc_Q;
 wire [53:0]result = {norm(acc_I,scale),norm(acc_Q,scale)};
 
 // Natural input order has digits 2,2,2,2,2,3,3,7 (MSB first).
-// Copy in just 4032 clocks, before the ring's 32 spare samples expire.
+// Window and copy in 12096 clocks, before the ring's 32 spare samples expire.
 reg [2:0]d7;
 reg [1:0]d3a,d3b;
 reg [4:0]d2;
 wire [10:0]permuted = {d7,8'b0} + {3'b0,d7,5'b0} +
                       {2'b0,d3a,7'b0} - {4'b0,d3a,5'b0} +
                       {4'b0,d3b,5'b0} + {6'b0,d2[0],d2[1],d2[2],d2[3],d2[4]};
-wire [53:0]expanded = {pair_in[47],pair_in[47:24],2'b0,pair_in[23],pair_in[23:0],2'b0};
+// Mirror the 1008-word half-window in chronological order, before permutation.
+// Unsigned Q1.17, mean 0.5, maximum 1.1911. Recover 6 dB at stage 1.
+reg [17:0]window_rom[0:1007];
+initial $readmemh("src/fir_coeffs/spectrum_blackman.hex",window_rom);
+wire [10:0]win_addr = idx<1008 ? idx : 11'd2015-idx;
+reg [17:0]win_q;
+always @(posedge clk_70M)
+    if(state==COPY_REQ) win_q <= window_rom[win_addr[9:0]];
+reg signed [26:0]win_I,win_Q;
+wire [53:0]expanded = {win_I,win_Q};
 wire [10:0]write_addr = state==COPY_WR ? permuted : addr;
 wire [53:0]write_data = state==COPY_WR ? expanded : result;
 always @(posedge clk_70M)
@@ -122,10 +135,13 @@ begin
     end
 end
 
-// Shared registered multiplier for complex rotation and I^2 + Q^2.
+// Shared registered multiplier for windowing, complex rotation and I^2 + Q^2.
 reg signed [26:0]ma,mb;
 reg signed [53:0]product;
 always @(posedge clk_70M) product <= ma * mb;
+// Keep two extra fractional bits and round ties to even.
+wire signed [26:0]win_value = product[41:15] +
+                              {26'b0,product[14] && (product[15] || (|product[13:0]))};
 wire signed [56:0]p = {{3{product[53]}},product};
 wire signed [26:0]cos_ext = {{3{cs[23]}},cs};
 wire signed [26:0]sin_ext = {{3{sn[23]}},sn};
@@ -157,7 +173,20 @@ begin
             d7 <= 0; d3a <= 0; d3b <= 0; d2 <= 0;
             state <= COPY_REQ;
         end
-        COPY_REQ: state <= COPY_WR;
+        COPY_REQ: state <= WIN_I;
+        WIN_I:
+        begin
+            ma <= {{3{pair_in[47]}},pair_in[47:24]};
+            mb <= {9'b0,win_q};
+            state <= WIN_Q;
+        end
+        WIN_Q:
+        begin
+            ma <= {{3{pair_in[23]}},pair_in[23:0]};
+            state <= WIN_SAVE_I;
+        end
+        WIN_SAVE_I: begin win_I<=win_value; state<=WIN_SAVE_Q; end
+        WIN_SAVE_Q: begin win_Q<=win_value; state<=COPY_WR; end
         COPY_WR:
         begin
             rd <= rd+1'b1;
