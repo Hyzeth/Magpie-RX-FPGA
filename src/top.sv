@@ -346,30 +346,14 @@ bass_booster inst_bass_boost
 );
 
 
-// ########################### CLAMP, VOLUME CONTROL, SD DAC, SPDIF ##############################
-
-
-wire signed [23:0]clamp_in;
-reg signed [15:0]clamp_out;
-
-assign clamp_in = /*dc_remover_out*/bass_boost_out;
-
-always @ (posedge clk_44k)
-begin
-    
-    if(clamp_in > 32767) clamp_out <= 32767;
-    else
-    if(clamp_in < -32767) clamp_out <= -32767;
-    else clamp_out <= clamp_in[15:0];
-    
-end
+// ########################### SOFT CLIP, VOLUME CONTROL, SD DAC, SPDIF ##############################
 
 wire [15:0]soft_clip_out;
 
 soft_clip inst_soft_clip
 (
     .samp_clk(clk_44k),
-    .audio_in(clamp_out),
+    .audio_in(bass_boost_out),
     .audio_out(soft_clip_out)
 );
 
