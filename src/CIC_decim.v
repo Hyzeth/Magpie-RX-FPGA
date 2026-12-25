@@ -26,7 +26,7 @@ localparam GAIN_BITS = $clog2(DELAY**ORDER);
 
 reg signed [IN_MSB+GAIN_BITS:0]itgr[0:ORDER-1];  
 
-reg signed [IN_MSB+GAIN_BITS:0]comb[0:ORDER-1][0:2];
+reg signed [IN_MSB+GAIN_BITS:0]comb[0:ORDER-1][0:1];
 
 
 integer a;
@@ -36,7 +36,6 @@ initial begin
     begin
         comb[a][0] = 0;
         comb[a][1] = 0;
-        comb[a][2] = 0;
         itgr[a] = 0;
     end
 end
@@ -48,7 +47,7 @@ reg signed [IN_MSB+GAIN_BITS:0]sum = 0;
 always @ (posedge samp_clk_H)
 begin
     sum <= buffer + (1<<<(IN_MSB+GAIN_BITS-OUT_MSB-1));
-    out[OUT_MSB:0] = sum[IN_MSB+GAIN_BITS:IN_MSB+GAIN_BITS-OUT_MSB];
+    out[OUT_MSB:0] <= sum[IN_MSB+GAIN_BITS:IN_MSB+GAIN_BITS-OUT_MSB];
 end
 
 reg [1:0]samp_clk_L_eg = 2'd0;
@@ -67,17 +66,16 @@ begin
 
 			comb[0][0] <= itgr[ORDER-1];
 			comb[0][1] <= comb[0][0];
-			comb[0][2] <= comb[0][1];
 
 
-        for(i=1; i<ORDER; i=i+1)
-        begin
-            comb[i][0] <= comb[i-1][0] - comb[i-1][2];
-            comb[i][1] <= comb[i][0];
-            comb[i][2] <= comb[i][1];
-        end
+            for(i=1; i<ORDER; i=i+1)
+            begin
+                comb[i][0] <= comb[i-1][0] - comb[i-1][1];
+                comb[i][1] <= comb[i][0];
+            end
 
-        buffer <= comb[ORDER-1][0] - comb[ORDER-1][2];
+            buffer <= comb[ORDER-1][0] - comb[ORDER-1][1];
+
 	end	
 		
 		itgr[0] <= itgr[0] + in;

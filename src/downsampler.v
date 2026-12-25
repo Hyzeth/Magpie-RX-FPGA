@@ -45,7 +45,7 @@ wire signed [23:0]cic_Q_out;
 CIC_decim
 #(
     .ORDER(3),
-    .DELAY(320),
+    .DELAY(160),
     .IN_MSB(15),
     .OUT_MSB(23)
 )
@@ -61,7 +61,7 @@ inst_cic_I
 CIC_decim
 #(
     .ORDER(3),
-    .DELAY(320),
+    .DELAY(160),
     .IN_MSB(15),
     .OUT_MSB(23)
 )
